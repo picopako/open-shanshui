@@ -1,0 +1,18 @@
+OpenShanshui (Open山水) · Ink, Then Mountains
+
+Code and original assets
+  The code in this repository and its original assets are under the MIT licence in LICENSE. The original assets are
+  the paintings (peaks/, clouds/, nb3/, moon.png, drop.png, splash.png, assets/silk.png), made with Nano Banana 3 on
+  Flowith for this film, and the scene layout in layout/.
+
+Soundtrack
+  music/score.wav was generated with the music model (Seed Audio 1.5) on a Flowith canvas for this film. It is not
+  covered by the MIT licence. It is included so the film can be rebuilt as released; for your own film, generate or
+  license your own music.
+
+Trademarks
+  The Flowith name and logo (brand/flowith-logo-white.png, used by the watermark and the end card in endcard.py) are
+  trademarks of Flowith. They are not covered by the MIT licence; remove or replace them in your own film.
+
+Fonts
+  endcard.py uses the system font PingFang on macOS; it is not included. Set FONT to any font file you are allowed to use.

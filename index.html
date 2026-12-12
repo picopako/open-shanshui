@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#182123"><title>OpenShanshui · PICO Edition</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header><span class="kicker">PICOPAKO / 01</span><h1>Open山水</h1><p id="subtitle">Ink, Then Mountains · PICO Edition</p></header>
+<div id="status" role="status">Loading painted peaks… / 山峦加载中…</div>
+<nav aria-label="Experience controls">
+  <button id="play" disabled>Play film</button>
+  <button id="fly" disabled>Free flight</button>
+  <button id="vr" disabled>Enter PICO VR</button>
+  <button id="lang">中文</button>
+  <label><span id="timeline-label">Timeline</span><input id="seek" type="range" min="0" max="25.9" step=".0417" value="6" disabled></label>
+  <output id="time">6.0 s</output>
+  <p id="help">Film mode follows the original route. PICO mode uses stationary viewpoints. <a href="https://github.com/flowith-ai/OpenShanshui">Original by Flowith</a></p>
+</nav>
+<noscript>JavaScript is required / 需要启用 JavaScript。</noscript>
+<script type="module">
+  import('./app.mjs').catch(error => {
+    document.querySelector('#status').textContent = 'Could not open the landscape. Reload to retry. / 无法打开山水，刷新重试。';
+    console.error(error);
+  });
+</script>
+</body>
+</html>
