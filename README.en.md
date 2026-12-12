@@ -26,3 +26,9 @@ The default XR path uses 0.78 framebuffer scale, up to 132 painted cards per lan
 3. Alternate three runs with `?xrstats=1&xrquality=reference` for higher render scale and full fog. Check scroll readability, stereo alignment and mountain layers. At 90 Hz the budget is 11.1 ms. Callback cadence is not compositor presentation; check headset compositor diagnostics separately.
 
 **90 FPS is the target, not a verified headset result.**
+
+## Input precedence and device capabilities
+
+- **Window / Shared Space:** native HTML buttons and sliders accept ordinary browser clicks, which may be delivered by system gaze-and-pinch where the browser supports it. The app does not read eye vectors, movement, or pupils. Touch, mouse and keyboard remain available.
+- **Immersive WebXR:** browser-provided gaze or transient targeting rays take priority. Where WebXR exposes hand joints, a distinct open-then-close pinch can also confirm; tracking loss forces a new open gesture, and an accompanying native select does not fire a second time. When a tracked hand ray is off the scroll, head aim can identify a button and pinch can confirm. A controller remains a fallback where usable hand or system targeting is absent. Keep head aim on Leave for a hands-free exit.
+- Head aim measures head pose; the system-target ray is a browser-exposed pointer. Neither implies raw eye tracking access. Simulated tests do not establish the exact PICO runtime support.

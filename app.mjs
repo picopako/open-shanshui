@@ -5,6 +5,7 @@
 // Blender is Z up, three.js is Y up: (x, y, z) in Blender is (x, z, -y) here.
 import * as THREE from './vendor/three.module.js';
 import {BUTTONS,SCROLL_WIDTH,SCROLL_HEIGHT,hitScroll,dwell} from './scroll-controls.mjs';
+import {stepPinch,nativeHandSelectIsDuplicate} from './pinch-input.mjs';
 import {createXRFrameMeter} from './xr-frame-meter.mjs';
 const options=new URLSearchParams(location.search);
 const lowCost=options.get('xrquality')!=='reference', profileXR=options.get('xrstats')==='1';
@@ -175,8 +176,8 @@ let beforeXR = null;
 let session = null, available = false, pending = false, stage = 0, statusKey = 'loading', ready = false;
 const stages = [6, 12, 19.4, 25.9], keys = new Set();
 const translations = {
- en: {subtitle:'Ink, Then Mountains · PICO Edition',play:'Play film',pause:'Pause',fly:'Free flight',film:'Back to film',vr:'Enter PICO VR',exit:'Exit PICO VR',timeline:'Timeline',loading:'Loading painted peaks…',ready:'Landscape ready',unsupported:'Windowed mode · immersive WebXR unavailable',entering:'Opening immersive mode…',active:'Look down to find the scroll. Point and select, or hold your head gaze on Leave.',denied:'Could not start immersive VR. Windowed mode still works.',fault:'Some painted assets did not load. Reload to retry.',help:'Film mode follows the original route. PICO mode uses stationary viewpoints.',flyHelp:'Drag to look · WASD to fly · Q/E down/up · keys 1–4 for styles.',credit:'Original by Flowith'},
- zh: {subtitle:'墨落成山 · PICO 版',play:'播放影片',pause:'暂停',fly:'自由飞行',film:'返回影片',vr:'进入 PICO 全空间',exit:'退出 PICO 全空间',timeline:'时间轴',loading:'山峦加载中…',ready:'山水已就绪',unsupported:'窗口模式 · 此浏览器不支持沉浸式 WebXR',entering:'正在打开全空间…',active:'低头可见画卷。指向后用扳机或捏合确认，或头瞄「出画」停留。',denied:'无法进入全空间，仍可使用窗口模式。',fault:'部分绘画资源加载失败，请刷新重试。',help:'影片沿原版路线播放；PICO 全空间使用静止观景点。',flyHelp:'拖动画面转向；WASD 移动、Q/E 升降，数字键 1–4 切换风格。',credit:'原作：Flowith'}
+ en: {subtitle:'Ink, Then Mountains · PICO Edition',play:'Play film',pause:'Pause',fly:'Free flight',film:'Back to film',vr:'Enter PICO VR',exit:'Exit PICO VR',timeline:'Timeline',loading:'Loading painted peaks…',ready:'Landscape ready',unsupported:'Windowed mode · immersive WebXR unavailable',entering:'Opening immersive mode…',active:'Look down to find the scroll. Aim and pinch; head-aim at Leave to exit hands-free.',denied:'Could not start immersive VR. Windowed mode still works.',fault:'Some painted assets did not load. Reload to retry.',help:'Film mode follows the original route. PICO mode uses stationary viewpoints.',flyHelp:'Drag to look · WASD to fly · Q/E down/up · keys 1–4 for styles.',credit:'Original by Flowith'},
+ zh: {subtitle:'墨落成山 · PICO 版',play:'播放影片',pause:'暂停',fly:'自由飞行',film:'返回影片',vr:'进入 PICO 全空间',exit:'退出 PICO 全空间',timeline:'时间轴',loading:'山峦加载中…',ready:'山水已就绪',unsupported:'窗口模式 · 此浏览器不支持沉浸式 WebXR',entering:'正在打开全空间…',active:'低头可见画卷。瞄准并捏合；也可把头瞄光标停在「出画」上退出。',denied:'无法进入全空间，仍可使用窗口模式。',fault:'部分绘画资源加载失败，请刷新重试。',help:'影片沿原版路线播放；PICO 全空间使用静止观景点。',flyHelp:'拖动画面转向；WASD 移动、Q/E 升降，数字键 1–4 切换风格。',credit:'原作：Flowith'}
 };
 function ui() {
  const T = translations[lang]; document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en';
@@ -222,6 +223,7 @@ pointer.visible=false;pointer.renderOrder=21;scene.add(pointer);
 const tint=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({color:0x221d16,transparent:true,depthWrite:false,depthTest:false,toneMapped:false,opacity:0}));
 tint.visible=false;tint.frustumCulled=false;tint.renderOrder=9999;scene.add(tint);
 const stageNames={en:['Ink awakens','Blue-green peaks','Colour washes','Moon over silk'],zh:['墨云初醒','青绿叠嶂','泼彩漫卷','长夜见月']};
+const handStates=new Map(), candidates=new Map(), tracked=new Set();
 const paint=scrollCanvas.getContext('2d'), raycaster=new THREE.Raycaster(), rayOrigin=new THREE.Vector3(), rayDirection=new THREE.Vector3(), rayRotation=new THREE.Quaternion();
 const scrollUp=new THREE.Vector3(0,-.48,-1.82), poseXYZ=new THREE.Vector3(), poseRotation=new THREE.Quaternion(), tempVector=new THREE.Vector3();
 let hover=null, dwellStarted=null, dwellBucket=0, switching=null, lastSelect=-Infinity, exitPending=false, scrollAnchored=false;
@@ -242,7 +244,7 @@ function refreshScroll(){
  g.fillText(zh?'山水':'INK',981,126);
  g.fillStyle='#322e26';g.font='600 63px Georgia,serif';g.fillText(stageNames[lang][stage],568,119);
  g.fillStyle='#65543b';g.font='36px sans-serif';g.fillText((zh?'展卷 ':'VIEW ')+(stage+1)+' / '+stages.length,568,182);
- g.font='24px sans-serif';g.fillText(zh?'指向后按扳机或捏合 · 凝视出画可退出':'Aim and select · Head-gaze at Leave to exit',568,219);
+ g.font='24px sans-serif';g.fillText(zh?'指向并捏合 · 头瞄出画可退出':'Aim and pinch · Head-aim at Leave to exit',568,219);
  const labels=zh?{prev:'上一景',next:'下一景',exit:'出画'}:{prev:'Previous',next:'Next view',exit:'Leave'};
  for(const b of BUTTONS){
   const selected=hover===b.id;
@@ -279,7 +281,7 @@ function aimRay(p,q){
  return {id:hitScroll(hit.uv.x,hit.uv.y),point:hit.point};
 }
 function selectControl(id,now){
- if(!id||switching||exitPending||now-lastSelect<350)return;
+ if(!id||switching||exitPending||now-lastSelect<350)return false;
  lastSelect=now;
  if(id==='exit'){
   exitPending=true;session.end().catch(()=>{exitPending=false;});
@@ -287,6 +289,7 @@ function selectControl(id,now){
   switching={since:now,next:(stage+(id==='next'?1:stages.length-1))%stages.length,changed:false};
   dwellStarted=null;setScrollHover(null);pointer.visible=false;tint.visible=true;
  }
+ return true;
 }
 function pollControls(now,frame,pose){
  const reference=renderer.xr.getReferenceSpace();
@@ -304,15 +307,48 @@ function pollControls(now,frame,pose){
   }
   return;
  }
- let selected=null,viaPointer=false;
- for(const input of session.inputSources){
-  if(input.targetRayMode==='gaze')continue;
-  const pose=frame.getPose(input.targetRaySpace,reference);
-  if(!pose)continue;
-  const hit=aimRay(pose.transform.position,pose.transform.orientation);
-  if(hit){selected=hit;viaPointer=true;if(hit.id)break;}
+ const inputs=session.inputSources;
+ let handAim=null,systemAim=null,controllerAim=null;
+ candidates.clear();
+ for(const input of inputs){
+  const ray=frame.getPose(input.targetRaySpace,reference);
+  if(!ray)continue;
+  const hit=aimRay(ray.transform.position,ray.transform.orientation);
+  if(hit?.id){
+   candidates.set(input,hit);
+   if(input.targetRayMode==='gaze'||input.targetRayMode==='transient-pointer')systemAim??=hit;
+   else if(input.hand)handAim??=hit;
+   else controllerAim??=hit;
+  }
  }
- if(!selected)selected=aimRay(pose.position,pose.orientation);
+ const headAim=aimRay(pose.position,pose.orientation);
+ tracked.clear(); let liveHand=false;
+ for(const input of inputs){
+  if(!input.hand||input.targetRayMode!=='tracked-pointer'||typeof frame.getJointPose!=='function')continue;
+  const key=input.handedness==='none'?input:input.handedness;
+  tracked.add(key);
+  const joint=name=>{
+   const space=input.hand.get(name);
+   return space ? frame.getJointPose(space,reference)?.transform.position : null;
+  };
+  const thumb=joint('thumb-tip'),finger=joint('index-finger-tip'),wrist=joint('wrist'),knuckle=joint('index-finger-metacarpal');
+  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+  const palm=wrist&&knuckle?distance(wrist,knuckle):0;
+  const ratio=thumb&&finger&&palm>.015?distance(thumb,finger)/palm:NaN;
+  if(Number.isFinite(ratio))liveHand=true;
+  const [state,pressed]=stepPinch(handStates.get(key),ratio,now);
+  // Only mark a press when the pinch resolves to a deliberate target.
+  if(pressed){
+   const target=systemAim||candidates.get(input)||headAim;
+   if(!selectControl(target?.id,now))state.handledAt=handStates.get(key)?.handledAt??-Infinity;
+  }
+  handStates.set(key,state);
+ }
+ for(const [key,state] of handStates)if(!tracked.has(key)&&now-(state.handledAt??-Infinity)>750)handStates.delete(key);
+ if(switching||exitPending)return;
+ const usingController=!liveHand&&controllerAim;
+ const selected=systemAim||handAim||usingController||headAim;
+ const viaPointer=Boolean(systemAim||handAim||usingController);
  if(selected?.id){
   pointer.visible=true;pointer.position.copy(selected.point).addScaledVector(tempVector.set(0,0,1).applyEuler(scroll.rotation),.003);
   pointer.rotation.copy(scroll.rotation);
@@ -339,7 +375,7 @@ function applyStage() {
 function finishXR(){
  if(meter){reportXR={...meter.report(),refreshRate,lowCost};meter=null;}
  U.xrEconomy.value=false;
- session=null; pending=false; delete document.body.dataset.viewpoint; scroll.visible=false; pointer.visible=false; tint.visible=false; switching=null; exitPending=false; dwellStarted=null; hover=null; dwellBucket=0; lastSelect=-Infinity; world.scale.setScalar(1); U.worldScale.value=1;
+ session=null; pending=false; delete document.body.dataset.viewpoint; scroll.visible=false; pointer.visible=false; tint.visible=false; switching=null; exitPending=false; dwellStarted=null; hover=null; dwellBucket=0; lastSelect=-Infinity; handStates.clear(); world.scale.setScalar(1); U.worldScale.value=1;
  for(const c of cards)c.mesh.visible=true;
  if(beforeXR){
   ({t,playing,free,yaw,pitch}=beforeXR);
@@ -357,13 +393,19 @@ $('vr').onclick=async()=>{
   const requested=navigator.xr.requestSession('immersive-vr',{optionalFeatures:['hand-tracking']});
   const s=await requested; session=s; s.addEventListener('end',finishXR,{once:true});
   s.addEventListener('select',event=>{
+   const input=event.inputSource, now=performance.now();
+   const key=input.handedness==='none'?input:input.handedness;
+   if(input.hand&&input.targetRayMode==='tracked-pointer'&&nativeHandSelectIsDuplicate(handStates.get(key),now))return;
+   if(input.targetRayMode==='transient-pointer'&&Array.from(handStates.values()).some(state=>now-(state.handledAt??-Infinity)<450))return;
    const reference=renderer.xr.getReferenceSpace();
    if(!reference||!scrollAnchored)return;
-   const pick=event.frame.getPose(event.inputSource.targetRaySpace,reference);
+   const pick=event.frame.getPose(input.targetRaySpace,reference);
    if(!pick)return;
-   selectControl(aimRay(pick.transform.position,pick.transform.orientation)?.id,performance.now());
+   if(selectControl(aimRay(pick.transform.position,pick.transform.orientation)?.id,now)&&input.hand){
+    handStates.set(key,{...handStates.get(key),armed:false,closed:true,handledAt:now,trackedAt:now});
+   }
   });
-  s.addEventListener('visibilitychange',()=>{dwellStarted=null;last=null;meter?.interrupt();});
+  s.addEventListener('visibilitychange',()=>{dwellStarted=null;last=null;handStates.clear();meter?.interrupt();});
   s.addEventListener('inputsourceschange',()=>{dwellStarted=null;});
   beforeXR={t,playing,free,yaw,pitch,position:camera.position.clone(),orientation:camera.quaternion.clone(),fov:camera.fov};
   playing=false;free=false;keys.clear();stage=0;applyStage();
@@ -389,7 +431,7 @@ renderer.setAnimationLoop((now,xrFrame)=>{
  dirty=false;
  if(session&&xrFrame){
   const pose=xrFrame.getViewerPose(renderer.xr.getReferenceSpace());
-  if(!pose){meter?.interrupt();return;}
+  if(!pose){meter?.interrupt();dwellStarted=null;handStates.clear();return;}
   const inTransition=!!switching;
   pollControls(now,xrFrame,pose.transform);
   if(document.hidden||session?.visibilityState==='hidden'||session?.visibilityState==='visible-blurred'||inTransition||switching)meter?.interrupt();
