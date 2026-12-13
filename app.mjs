@@ -4,15 +4,19 @@
 // four styles spreading through 3D space, and leaves out the bursts, the cloud billows, the pine and the seal.
 // Blender is Z up, three.js is Y up: (x, y, z) in Blender is (x, z, -y) here.
 import * as THREE from './vendor/three.module.js';
-import {BUTTONS,SCROLL_WIDTH,SCROLL_HEIGHT,hitScroll,dwell} from './scroll-controls.mjs';
+import {BUTTONS,SCROLL_WIDTH,SCROLL_HEIGHT,hitScroll,dwell} from './scroll-controls.mjs?v=20261213b';
 import {stepPinch,nativeHandSelectIsDuplicate} from './pinch-input.mjs';
+import {createMountainVolumes,mountainVolumeShaders,mountainYaw} from './mountain-volume.mjs';
+import {createPalmMenu} from './palm-menu.mjs?v=20261213b';
 import {createXRFrameMeter} from './xr-frame-meter.mjs';
 const options=new URLSearchParams(location.search);
 const lowCost=options.get('xrquality')!=='reference', profileXR=options.get('xrstats')==='1';
 let meter=null,reportXR=null,refreshRate=null;
 if(profileXR)window.getPicoFrameSummary=()=>meter?{...meter.report(),refreshRate,lowCost}:reportXR;
 const ROOT = './';
-const L = await (await fetch(ROOT + 'layout/ink-then-mountains.json')).json();
+const [L, profileData] = await Promise.all(['ink-then-mountains','mountain-profiles'].map(async name => {
+ const res=await fetch(ROOT+'layout/'+name+'.json');if(!res.ok)throw Error('Missing landscape data: '+name);return res.json();
+}));
 const B2T = ([x, y, z]) => new THREE.Vector3(x, z, -y);
 const lin = c => c.map(x => x > 0.04045 ? ((x + 0.055) / 1.055) ** 2.4 : x / 12.92);
 const ss = x => { const y = Math.min(Math.max(x, 0), 1); return y * y * (3 - 2 * y); };
@@ -86,7 +90,7 @@ const seaMat = new THREE.ShaderMaterial({ uniforms: { ...U, nt: { value: seaNigh
 const sea = new THREE.Mesh(new THREE.PlaneGeometry(240000, 240000).rotateX(-Math.PI / 2), seaMat);
 sea.position.y = L.cloud_sea_top_m; sea.renderOrder = -1; world.add(sea);
 
-// ---- the 570 painted peaks: upright cards that turn to face the lens, one painting per style
+// ---- 570 solid, world-anchored ink-painted mountains, using shared ridge geometries
 const STY = L.styles.order, cards = [];
 const peakFrag = NOISE + `uniform sampler2D t0, t1, t2, t3; uniform float shadow; uniform float hazeZ; uniform float hero; varying vec2 vUv; varying vec3 vW;
   void main() {
@@ -118,17 +122,21 @@ const peakFrag = NOISE + `uniform sampler2D t0, t1, t2, t3; uniform float shadow
     gl_FragColor = vec4(col, al);
     #include <colorspace_fragment>
   }`;
-const mats = {}; const cardGeometry = new THREE.PlaneGeometry(1, 1).translate(0, .5, 0);
+const mats={};
+const volumes=createMountainVolumes(THREE,profileData);
+const volumeShaders=mountainVolumeShaders(VERT,peakFrag);
+const filmRoute=L.camera.filter((_,i)=>i%24===0).map(p=>({t:p.t,x:p.position[0],z:-p.position[1]}));
 for (const p of L.peaks) {
   if (!mats[p.painting]) {
     const L_ = 'L2', t = STY.map(s => tex(p.textures[s].replace('_L1', '_' + L_)));
     mats[p.painting] = new THREE.ShaderMaterial({ uniforms: { ...U, t0: { value: t[0] }, t1: { value: t[1] }, t2: { value: t[2] }, t3: { value: t[3] },
-      shadow: { value: 1 }, hazeZ: { value: 99999 }, hero: { value: p.colossus ? 1 : 0 } }, vertexShader: VERT, fragmentShader: peakFrag, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+      shadow: { value: 1 }, hazeZ: { value: 99999 }, hero: { value: p.colossus ? 1 : 0 } }, ...volumeShaders, transparent: true, depthWrite: true, side: THREE.FrontSide,forceSinglePass:true });
   }
-  const mesh = new THREE.Mesh(cardGeometry, mats[p.painting]);
-  mesh.scale.set(p.width * (p.mirrored ? -1 : 1), p.height, 1);
+  const mesh = new THREE.Mesh(volumes.get(p.painting,p.colossus?'near':'far'), mats[p.painting]);
+  mesh.scale.set(p.width * (p.mirrored ? -1 : 1), p.height, Math.max(p.width*.70,p.height*.52));
   const base = B2T(p.base); mesh.position.copy(base); world.add(mesh);
-  cards.push({ mesh, p, base });
+  mesh.rotation.y=mountainYaw(base,filmRoute,p.rises_at_s);
+  cards.push({mesh,p,base});
 }
 const giant = cards.find(c => c.p.colossus);
 
@@ -176,8 +184,8 @@ let beforeXR = null;
 let session = null, available = false, pending = false, stage = 0, statusKey = 'loading', ready = false;
 const stages = [6, 12, 19.4, 25.9], keys = new Set();
 const translations = {
- en: {subtitle:'Ink, Then Mountains · PICO Edition',play:'Play film',pause:'Pause',fly:'Free flight',film:'Back to film',vr:'Enter PICO VR',exit:'Exit PICO VR',timeline:'Timeline',loading:'Loading painted peaks…',ready:'Landscape ready',unsupported:'Windowed mode · immersive WebXR unavailable',entering:'Opening immersive mode…',active:'Look down to find the scroll. Aim and pinch; head-aim at Leave to exit hands-free.',denied:'Could not start immersive VR. Windowed mode still works.',fault:'Some painted assets did not load. Reload to retry.',help:'Film mode follows the original route. PICO mode uses stationary viewpoints.',flyHelp:'Drag to look · WASD to fly · Q/E down/up · keys 1–4 for styles.',credit:'Original by Flowith'},
- zh: {subtitle:'墨落成山 · PICO 版',play:'播放影片',pause:'暂停',fly:'自由飞行',film:'返回影片',vr:'进入 PICO 全空间',exit:'退出 PICO 全空间',timeline:'时间轴',loading:'山峦加载中…',ready:'山水已就绪',unsupported:'窗口模式 · 此浏览器不支持沉浸式 WebXR',entering:'正在打开全空间…',active:'低头可见画卷。瞄准并捏合；也可把头瞄光标停在「出画」上退出。',denied:'无法进入全空间，仍可使用窗口模式。',fault:'部分绘画资源加载失败，请刷新重试。',help:'影片沿原版路线播放；PICO 全空间使用静止观景点。',flyHelp:'拖动画面转向；WASD 移动、Q/E 升降，数字键 1–4 切换风格。',credit:'原作：Flowith'}
+ en: {subtitle:'Ink, Then Mountains · PICO Edition',play:'Play film',pause:'Pause',fly:'Free flight',film:'Back to film',vr:'Enter PICO VR',exit:'Exit PICO VR',timeline:'Timeline',loading:'Loading painted peaks…',ready:'Landscape ready',unsupported:'Windowed mode · immersive WebXR unavailable',entering:'Opening immersive mode…',active:'Raise a palm up and hold for 1 second to open controls. Hold aim on a button for 1 second to choose.',denied:'Could not start immersive VR. Windowed mode still works.',fault:'Some painted assets did not load. Reload to retry.',help:'Film mode follows the original route. In PICO, play, fly or choose a still view.',flyHelp:'Drag to look · WASD to fly · Q/E down/up · keys 1–4 for styles.',credit:'Original by Flowith'},
+ zh: {subtitle:'墨落成山 · PICO 版',play:'播放影片',pause:'暂停',fly:'自由飞行',film:'返回影片',vr:'进入 PICO 全空间',exit:'退出 PICO 全空间',timeline:'时间轴',loading:'山峦加载中…',ready:'山水已就绪',unsupported:'窗口模式 · 此浏览器不支持沉浸式 WebXR',entering:'正在打开全空间…',active:'抬手、掌心朝上停留 1 秒打开控制；瞄准按钮停留 1 秒即可操作。',denied:'无法进入全空间，仍可使用窗口模式。',fault:'部分绘画资源加载失败，请刷新重试。',help:'影片沿原版路线播放；全空间可播放、自由飞行，也可停在观景点。',flyHelp:'拖动画面转向；WASD 移动、Q/E 升降，数字键 1–4 切换风格。',credit:'原作：Flowith'}
 };
 function ui() {
  const T = translations[lang]; document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en';
@@ -216,8 +224,70 @@ const facing = new THREE.Euler();
 const scrollCanvas=document.createElement('canvas');
 scrollCanvas.width=SCROLL_WIDTH;scrollCanvas.height=SCROLL_HEIGHT;
 const scrollTex=new THREE.CanvasTexture(scrollCanvas);scrollTex.colorSpace=THREE.SRGBColorSpace;
-const scroll=new THREE.Mesh(new THREE.PlaneGeometry(1.33,.443),new THREE.MeshBasicMaterial({map:scrollTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false}));
+const scroll=new THREE.Mesh(new THREE.PlaneGeometry(1.36,.351),new THREE.MeshBasicMaterial({map:scrollTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false}));
 scroll.visible=false;scroll.renderOrder=20;scene.add(scroll);
+const palm=createPalmMenu();
+function overlay(w,h,width,height,order){
+ const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+ const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
+ const mesh=new THREE.Mesh(new THREE.PlaneGeometry(width,height),new THREE.MeshBasicMaterial({map:texture,transparent:true,depthTest:false,depthWrite:false,toneMapped:false,side:THREE.DoubleSide}));
+ mesh.visible=false;mesh.renderOrder=order;scene.add(mesh);return {mesh,texture,ctx:canvas.getContext('2d'),w,h};
+}
+const palmTimer=overlay(144,144,.095,.095,23);
+const aimTimer=overlay(144,144,.051,.051,23);
+const seal=overlay(410,190,.34,.158,20);
+const palmView=new THREE.Vector3(), ringView=new THREE.Vector3(), sealOffset=new THREE.Vector3(.34,-.27,-1.32);
+let menuOpen=false,trackedHands=false,noHandsSince=null,dwellTarget=null,dwellLatch=null,outsideSince=null;
+function paintRing(o,progress){
+ const tick=Math.min(32,Math.floor(progress*32));
+ if(o.tick===tick)return;
+ o.tick=tick;const g=o.ctx;g.clearRect(0,0,144,144);
+ g.lineWidth=12;g.lineCap='round';
+ g.beginPath();g.arc(72,72,49,0,2*Math.PI);g.strokeStyle='#3d342bd6';g.stroke();
+ if(tick){g.beginPath();g.arc(72,72,49,-Math.PI/2,-Math.PI/2+2*Math.PI*tick/32);g.strokeStyle='#fff0d3';g.stroke();}
+ o.texture.needsUpdate=true;
+}
+function paintSeal(){
+ const g=seal.ctx;g.clearRect(0,0,410,190);g.fillStyle='#873a31';g.beginPath();g.roundRect(14,16,382,160,26);g.fill();
+ g.font='600 53px Georgia,serif';g.textAlign='center';g.fillStyle='#fff0d3';g.fillText(lang==='zh'?'控制':'Controls',205,88);
+ g.font='28px sans-serif';g.fillText(lang==='zh'?'瞄准 1 秒':'Aim · 1 second',205,137);
+ seal.texture.needsUpdate=true;
+}
+function hideMenu(){
+ menuOpen=false;outsideSince=null;scroll.visible=false;pointer.visible=false;dwellTarget=null;dwellStarted=null;hover=null;dwellBucket=0;aimTimer.mesh.visible=false;
+ document.body.dataset.xrControls='hidden';
+}
+function showMenu(){
+ menuOpen=true;outsideSince=null;scroll.visible=true;seal.mesh.visible=false;scrollAnchored=false;dwellTarget=null;dwellStarted=null;hover=null;dwellBucket=0;
+ document.body.dataset.xrControls='open';refreshScroll();showScroll();
+}
+function syncPalm(now,frame,view){
+ const {position,orientation}=view,ref=renderer.xr.getReferenceSpace();
+ const palmPose=palm.sample(now,frame,ref,session.inputSources,view);
+ trackedHands=palmPose.tracked;
+ if(trackedHands)noHandsSince=null;else noHandsSince??=now;
+ const {progress,anchor,open}=palmPose;
+ palmTimer.mesh.visible=Boolean(anchor&&!menuOpen&&!open);
+ if(palmTimer.mesh.visible){
+  palmTimer.mesh.position.set(anchor.x,anchor.y+.045,anchor.z).applyEuler(rig.rotation).add(rig.position);
+  palmView.set(position.x,position.y,position.z).applyEuler(rig.rotation).add(rig.position);
+  palmTimer.mesh.lookAt(palmView);paintRing(palmTimer,progress);
+ }
+ if(open&&!menuOpen)showMenu();
+ const fallback=!menuOpen&&!trackedHands&&now-noHandsSince>=2300;
+ if(fallback&&!seal.mesh.visible){
+  paintSeal();
+  const q=poseRotation;
+  // Position only once while the fallback is offered, not in the center.
+  facing.setFromQuaternion(q,'YXZ');
+  seal.mesh.rotation.set(.10,rig.rotation.y+facing.y,0,'YXZ');
+  seal.mesh.position.copy(poseXYZ).applyEuler(rig.rotation).add(rig.position);
+  seal.mesh.position.add(ringView.copy(sealOffset).applyAxisAngle(THREE.Object3D.DEFAULT_UP,seal.mesh.rotation.y));
+  seal.mesh.updateMatrixWorld(true);
+ }
+ seal.mesh.visible=fallback;
+}
+
 const pointer=new THREE.Mesh(new THREE.RingGeometry(.008,.012,24),new THREE.MeshBasicMaterial({color:0x9e342c,depthTest:false,depthWrite:false,side:THREE.DoubleSide,toneMapped:false}));
 pointer.visible=false;pointer.renderOrder=21;scene.add(pointer);
 const tint=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({color:0x221d16,transparent:true,depthWrite:false,depthTest:false,toneMapped:false,opacity:0}));
@@ -225,34 +295,40 @@ tint.visible=false;tint.frustumCulled=false;tint.renderOrder=9999;scene.add(tint
 const stageNames={en:['Ink awakens','Blue-green peaks','Colour washes','Moon over silk'],zh:['墨云初醒','青绿叠嶂','泼彩漫卷','长夜见月']};
 const handStates=new Map(), candidates=new Map(), tracked=new Set();
 const paint=scrollCanvas.getContext('2d'), raycaster=new THREE.Raycaster(), rayOrigin=new THREE.Vector3(), rayDirection=new THREE.Vector3(), rayRotation=new THREE.Quaternion();
-const scrollUp=new THREE.Vector3(0,-.48,-1.82), poseXYZ=new THREE.Vector3(), poseRotation=new THREE.Quaternion(), tempVector=new THREE.Vector3();
+const scrollUp=new THREE.Vector3(0,-.43,-1.60), poseXYZ=new THREE.Vector3(), poseRotation=new THREE.Quaternion(), tempVector=new THREE.Vector3();
 let hover=null, dwellStarted=null, dwellBucket=0, switching=null, lastSelect=-Infinity, exitPending=false, scrollAnchored=false;
-let appliedWorld=NaN;
+let appliedWorld=NaN, xrMode='view', motion=null, pendingNative=new Map(), liveHand=false;
+const oldStance = new THREE.Vector3(), scenic = new THREE.Vector3(), lastBudget = new THREE.Vector3(Infinity,Infinity,Infinity);
+const waypoints = L.camera.map(sample=>B2T(sample.position));
+const travel = new THREE.Vector3();
+if(options.get('xrtest')==='1')window.shanshuiXRTest=()=>({mode:xrMode,t,rig:rig.position.toArray(),mountains:cards.map(c=>c.mesh.rotation.y),palmProgress:palmTimer.mesh.visible?palmTimer.tick/32:null,menuOpen,outsideSince,dwellTarget,seal:seal.mesh.visible,forwardTarget:motion?.to.toArray(),assetShapes:cards.slice(0,4).map(c=>c.mesh.geometry.boundingBox.max.z-c.mesh.geometry.boundingBox.min.z),hitCoords:Object.fromEntries(BUTTONS.map(b=>[b.id,scroll.localToWorld(new THREE.Vector3((b.x+b.w/2)/SCROLL_WIDTH*1.36-.68,(.5-(b.y+b.h/2)/SCROLL_HEIGHT)*.351,.001)).sub(rig.position).applyAxisAngle(THREE.Object3D.DEFAULT_UP,-rig.rotation.y).toArray()])),sealPos:seal.mesh.position.clone().sub(rig.position).applyAxisAngle(THREE.Object3D.DEFAULT_UP,-rig.rotation.y).toArray()});
+
 function refreshScroll(){
- const zh=lang==='zh',g=paint;
+ const zh=lang==='zh',g=paint,fly=xrMode==='fly';
  g.clearRect(0,0,SCROLL_WIDTH,SCROLL_HEIGHT);
  const silk=g.createLinearGradient(0,0,SCROLL_WIDTH,SCROLL_HEIGHT);
  silk.addColorStop(0,'#f2dfb6');silk.addColorStop(.54,'#f9edcd');silk.addColorStop(1,'#dcc79a');
- g.fillStyle=silk;g.beginPath();g.roundRect(12,18,1176,364,24);g.fill();
- g.strokeStyle='#aa8c59';g.lineWidth=3;g.strokeRect(56,48,1088,310);
- // Quiet original brush marks rise from the foot of the silk, away from text.
- g.globalAlpha=.24;g.fillStyle='#6e7862';g.beginPath();g.moveTo(57,354);g.lineTo(146,163);g.quadraticCurveTo(190,132,225,199);g.lineTo(310,355);g.fill();
- g.beginPath();g.moveTo(955,356);g.lineTo(1048,190);g.quadraticCurveTo(1077,170,1112,244);g.lineTo(1144,354);g.fill();g.globalAlpha=1;
- for(const x of [19,1159]){g.fillStyle='#493c2e';g.fillRect(x,12,22,376);g.fillStyle='#9d6d45';g.fillRect(x+4,12,4,376);}
- g.fillStyle='#8d3b31';g.fillRect(929,66,104,98);
- g.font='700 36px Georgia,serif';g.textAlign='center';g.fillStyle='#fff0d3';
- g.fillText(zh?'山水':'INK',981,126);
- g.fillStyle='#322e26';g.font='600 63px Georgia,serif';g.fillText(stageNames[lang][stage],568,119);
- g.fillStyle='#65543b';g.font='36px sans-serif';g.fillText((zh?'展卷 ':'VIEW ')+(stage+1)+' / '+stages.length,568,182);
- g.font='24px sans-serif';g.fillText(zh?'指向并捏合 · 头瞄出画可退出':'Aim and pinch · Head-aim at Leave to exit',568,219);
- const labels=zh?{prev:'上一景',next:'下一景',exit:'出画'}:{prev:'Previous',next:'Next view',exit:'Leave'};
+ const height=fly?310:228;
+ g.fillStyle=silk;g.beginPath();g.roundRect(14,16,1172,height-28,24);g.fill();
+ g.strokeStyle='#aa8c59';g.lineWidth=3;g.strokeRect(42,34,1116,height-62);
+ for(const x of [19,1159]){g.fillStyle='#493c2e';g.fillRect(x,12,22,height-24);}
+ g.fillStyle='#8d3b31';g.fillRect(77,48,76,59);
+ g.font='700 29px Georgia,serif';g.textAlign='center';g.fillStyle='#fff0d3';g.fillText(zh?'山水':'INK',115,86);
+ const title=xrMode==='play'?(zh?'墨卷游览':'Ink-scroll tour'):fly?(zh?'自由飞行':'Free flight'):stageNames[lang][stage];
+ g.fillStyle='#322e26';g.font='600 43px Georgia,serif';g.fillText(title,590,78);
+ g.fillStyle='#65543b';g.font='25px sans-serif';
+ g.fillText(fly?(zh?'转头定方向 · 点按移动':'Face a direction, then tap to move'):(zh?'指向捏合 · 或转头瞄准停留':'Aim and pinch · or hold head aim'),591,114);
+ const labels=zh?{prev:'上一景',next:'下一景',play:xrMode==='play'?'暂停':'播放',fly:fly?'停飞':'飞行',hide:'收卷',exit:'退出全空间',back:'后退',forward:'前进',up:'上升',down:'下降'}:{prev:'Previous',next:'Next view',play:xrMode==='play'?'Pause':'Play',fly:fly?'Stop flight':'Free flight',hide:'Hide',exit:'Exit Full Space',back:'Back',forward:'Forward',up:'Rise',down:'Lower'};
  for(const b of BUTTONS){
+  if(!fly&&b.y>=221)continue;
   const selected=hover===b.id;
   g.fillStyle=selected?'#8d3b31':'#f6eacd';g.strokeStyle='#8d3b31';g.lineWidth=selected?4:2;
-  g.beginPath();g.roundRect(b.x,b.y,b.w,b.h,15);g.fill();g.stroke();
-  g.fillStyle=selected?'#fff0d3':'#57322b';g.font='600 40px Georgia,serif';
-  g.fillText(labels[b.id],b.x+b.w/2,b.y+61);
-  if(b.id==='exit'&&dwellBucket){g.fillStyle='#fff0d3';g.fillRect(b.x+14,b.y+b.h-14,(b.w-28)*dwellBucket/24,5);}
+  g.beginPath();g.roundRect(b.x,b.y,b.w,b.h,12);g.fill();g.stroke();
+  g.fillStyle=selected?'#fff0d3':'#57322b';g.font='600 35px Georgia,serif';
+  g.textBaseline='middle';
+  g.fillText(labels[b.id],b.x+b.w/2,b.y+b.h/2,b.w-16);
+  g.textBaseline='alphabetic';
+  if(selected&&dwellBucket){g.fillStyle='#fff0d3';g.fillRect(b.x+12,b.y+b.h-11,(b.w-24)*dwellBucket/24,4);}
  }
  scrollTex.needsUpdate=true;
 }
@@ -276,18 +352,44 @@ function aimRay(p,q){
  rayRotation.set(q.x,q.y,q.z,q.w);
  rayDirection.set(0,0,-1).applyQuaternion(rayRotation).applyEuler(rig.rotation);
  raycaster.set(rayOrigin,rayDirection);
- const hit=raycaster.intersectObject(scroll,false)[0];
+ const target=menuOpen?scroll:seal.mesh.visible?seal.mesh:null;
+ if(!target)return null;
+ const hit=raycaster.intersectObject(target,false)[0];
  if(!hit)return null;
- return {id:hitScroll(hit.uv.x,hit.uv.y),point:hit.point};
+ if(menuOpen&&xrMode!=='fly'&&hit.uv.y<.26)return null;
+ return {id:menuOpen?hitScroll(hit.uv.x,hit.uv.y,xrMode==='fly'):'open',point:hit.point};
 }
 function selectControl(id,now){
- if(!id||switching||exitPending||now-lastSelect<350)return false;
+ if(!id||(switching&&id!=='exit')||exitPending||now-lastSelect<350||(!menuOpen&&id!=='open'))return false;
  lastSelect=now;
- if(id==='exit'){
+ dwellLatch=id;dwellStarted=null;setScrollHover(null);pointer.visible=false;
+ if(id==='open'){showMenu();}
+ else if(id==='hide'){hideMenu();}
+ else if(id==='exit'){
   exitPending=true;session.end().catch(()=>{exitPending=false;});
- }else{
-  switching={since:now,next:(stage+(id==='next'?1:stages.length-1))%stages.length,changed:false};
-  dwellStarted=null;setScrollHover(null);pointer.visible=false;tint.visible=true;
+ }else if(id==='prev'||id==='next'){
+  changeMode('view');
+  switching={since:now,next:(stage+(id==='next'?1:stages.length-1))%stages.length,changed:false};tint.visible=true;
+ }else if(id==='play'){
+  if(xrMode==='play')changeMode('view');
+  else {
+   if(t>=END-.02){t=0;updateScenic();scrollAnchored=false;}
+   changeMode('play');
+  }
+ }else if(id==='fly'){
+  changeMode(xrMode==='fly'?'view':'fly');
+ }else if(xrMode==='fly'&&!motion){
+  travel.set(0,0,-1).applyQuaternion(poseRotation).applyEuler(rig.rotation);travel.y=0;
+  if(travel.lengthSq()<.01)travel.set(0,0,-1).applyEuler(rig.rotation);
+  travel.normalize();
+  const target=rig.position.clone();
+  if(id==='up'||id==='down')target.y+=(id==='up'?1:-1)*.48;
+  else if(id==='back'||id==='forward')target.addScaledVector(travel,(id==='forward'?1:-1)*.85);
+  const maxRadius=105;
+  target.x=THREE.MathUtils.clamp(target.x,-maxRadius,maxRadius);
+  target.z=THREE.MathUtils.clamp(target.z,-maxRadius,maxRadius);
+  target.y=THREE.MathUtils.clamp(target.y,(L.cloud_sea_top_m+90)*compression,30);
+  motion={since:now,from:rig.position.clone(),to:target};
  }
  return true;
 }
@@ -295,10 +397,11 @@ function pollControls(now,frame,pose){
  const reference=renderer.xr.getReferenceSpace();
  poseXYZ.set(pose.position.x,pose.position.y,pose.position.z);
  poseRotation.set(pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w);
- showScroll();
+ if(menuOpen)showScroll();
+ syncPalm(now,frame,pose);
  if(switching){
   const elapsed=now-switching.since;
-  if(elapsed>=145&&!switching.changed){stage=switching.next;applyStage();showScroll();switching.changed=true;}
+  if(elapsed>=145&&!switching.changed){outsideSince=null;stage=switching.next;applyStage();if(menuOpen)showScroll();switching.changed=true;}
   if(elapsed>=290){switching=null;tint.visible=false;}
   else{
    tint.material.opacity=Math.min(1,elapsed/145,(290-elapsed)/145);
@@ -308,12 +411,13 @@ function pollControls(now,frame,pose){
   return;
  }
  const inputs=session.inputSources;
- let handAim=null,systemAim=null,controllerAim=null;
+ let handAim=null,systemAim=null,controllerAim=null,continuousRay=false,continuousAim=null;
  candidates.clear();
  for(const input of inputs){
-  const ray=frame.getPose(input.targetRaySpace,reference);
+  const ray=readTarget(frame,input,reference);
   if(!ray)continue;
   const hit=aimRay(ray.transform.position,ray.transform.orientation);
+  if(input.targetRayMode==='gaze'){continuousRay=true;continuousAim??=hit;}
   if(hit?.id){
    candidates.set(input,hit);
    if(input.targetRayMode==='gaze'||input.targetRayMode==='transient-pointer')systemAim??=hit;
@@ -322,14 +426,14 @@ function pollControls(now,frame,pose){
   }
  }
  const headAim=aimRay(pose.position,pose.orientation);
- tracked.clear(); let liveHand=false;
+ tracked.clear();liveHand=false;
  for(const input of inputs){
   if(!input.hand||input.targetRayMode!=='tracked-pointer'||typeof frame.getJointPose!=='function')continue;
   const key=input.handedness==='none'?input:input.handedness;
   tracked.add(key);
   const joint=name=>{
    const space=input.hand.get(name);
-   return space ? frame.getJointPose(space,reference)?.transform.position : null;
+   try{return space ? frame.getJointPose(space,reference)?.transform.position : null;}catch{return null;}
   };
   const thumb=joint('thumb-tip'),finger=joint('index-finger-tip'),wrist=joint('wrist'),knuckle=joint('index-finger-metacarpal');
   const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
@@ -338,7 +442,7 @@ function pollControls(now,frame,pose){
   if(Number.isFinite(ratio))liveHand=true;
   const [state,pressed]=stepPinch(handStates.get(key),ratio,now);
   // Only mark a press when the pinch resolves to a deliberate target.
-  if(pressed){
+  if(pressed&&!hasPendingNative(input,now)){
    const target=systemAim||candidates.get(input)||headAim;
    if(!selectControl(target?.id,now))state.handledAt=handStates.get(key)?.handledAt??-Infinity;
   }
@@ -346,36 +450,91 @@ function pollControls(now,frame,pose){
  }
  for(const [key,state] of handStates)if(!tracked.has(key)&&now-(state.handledAt??-Infinity)>750)handStates.delete(key);
  if(switching||exitPending)return;
- const usingController=!liveHand&&controllerAim;
+ const usingController=!liveHand&&!trackedHands&&controllerAim;
  const selected=systemAim||handAim||usingController||headAim;
- const viaPointer=Boolean(systemAim||handAim||usingController);
+ const aim=continuousRay?continuousAim:headAim; // A standard WebXR gaze ray is not raw eye data.
+ if(menuOpen){
+  if(aim)outsideSince=null;else outsideSince??=now;
+  if(outsideSince!==null&&now-outsideSince>=1000){hideMenu();return;}
+ }
  if(selected?.id){
-  pointer.visible=true;pointer.position.copy(selected.point).addScaledVector(tempVector.set(0,0,1).applyEuler(scroll.rotation),.003);
+  pointer.visible=menuOpen;pointer.position.copy(selected.point).addScaledVector(tempVector.set(0,0,1).applyEuler(scroll.rotation),.003);
   pointer.rotation.copy(scroll.rotation);
  }else pointer.visible=false;
- if(selected?.id==='exit'&&!viaPointer){
+ if(!aim?.id||aim.id!==dwellLatch)dwellLatch=null;
+ if(aim?.id&&aim.id!==dwellLatch){
+  if(aim.id!==dwellTarget){dwellStarted=now;dwellTarget=aim.id;}
   dwellStarted??=now;
   const progress=dwell(now,dwellStarted);
-  setScrollHover('exit',progress);
-  if(progress===1)selectControl('exit',now);
- }else{dwellStarted=null;setScrollHover(selected?.id??null);}
+  aimTimer.mesh.visible=true;
+  aimTimer.mesh.position.copy(aim.point).addScaledVector(tempVector.set(0,0,1).applyEuler((menuOpen?scroll:seal.mesh).rotation),.018);
+  aimTimer.mesh.rotation.copy((menuOpen?scroll:seal.mesh).rotation);paintRing(aimTimer,progress);
+  if(menuOpen)setScrollHover(aim.id,progress);
+  if(progress===1&&selectControl(aim.id,now)){dwellLatch=aim.id;aimTimer.mesh.visible=false;}
+ }else{
+  aimTimer.mesh.visible=false;dwellStarted=null;dwellTarget=null;if(menuOpen)setScrollHover(selected?.id??null);
+ }
+}
+function readTarget(frame,input,reference){
+ try{return input?.targetRaySpace&&frame?.getPose(input.targetRaySpace,reference);}catch{return null;}
+}
+function hasPendingNative(input,now){
+ const own=pendingNative.get(input);
+ if(own?.id&&now-own.time<900)return true;
+ for(const [source,start] of pendingNative){
+  if(now-start.time>900){pendingNative.delete(source);continue;}
+  if(source.targetRayMode==='transient-pointer'&&start.id)return true;
+ }
+ return false;
+}
+function changeMode(mode){
+ outsideSince=null;xrMode=mode;motion=null;document.body.dataset.xrMode=mode;refreshScroll();
+}
+function updateScenic(){
+ const f=Math.min(waypoints.length-1,Math.max(0,t*L.fps)), i=Math.floor(f);
+ scenic.copy(waypoints[i]).lerp(waypoints[Math.min(i+1,waypoints.length-1)],f-i).multiplyScalar(compression);
+ oldStance.copy(rig.position);rig.position.copy(scenic);
+ if(scrollAnchored||seal.mesh.visible){travel.copy(rig.position).sub(oldStance);if(scrollAnchored)scroll.position.add(travel);if(seal.mesh.visible){seal.mesh.position.add(travel);seal.mesh.updateMatrixWorld(true);}}
+}
+function updateBudget(){
+ if(lastBudget.distanceToSquared(rig.position)<1.3)return;
+ lastBudget.copy(rig.position);
+ const center=scenic.copy(rig.position).divideScalar(compression);
+ const ranked=cards.filter(c=>!c.p.colossus).map(c=>({
+  c,score:Math.max(c.p.width,c.p.height)/Math.max(150,c.base.distanceTo(center))
+ })).sort((a,b)=>b.score-a.score).slice(0,lowCost?131:179);
+ const visible=new Set(ranked.map(x=>x.c));
+ const near=new Set(ranked.slice(0,lowCost?20:35).map(x=>x.c));
+ for(const c of cards){
+  c.mesh.visible=!!c.p.colossus||visible.has(c);
+  if(c.mesh.visible)c.mesh.geometry=volumes.get(c.p.painting,c.p.colossus||near.has(c)?'near':'far');
+ }
 }
 function applyStage() {
- t=stages[stage]; document.body.dataset.viewpoint=String(stage+1); filmCamera(t);
+ t=stages[stage]; document.body.dataset.viewpoint=String(stage+1);filmCamera(t);
  facing.setFromQuaternion(camera.quaternion,'YXZ');
- rig.rotation.y=facing.y;
- rig.position.copy(camera.position).multiplyScalar(compression); scrollAnchored=false; refreshScroll();
- // Pick a budget once per waypoint, not per eye or frame.
- const angle = c => Math.max(c.p.width,c.p.height) / Math.max(1,c.base.distanceTo(camera.position));
- const ranked=cards.filter(c=>!c.p.colossus&&t>=c.p.rises_at_s).sort((a,b)=>angle(b)-angle(a)).slice(0,lowCost?131:179);
- const visible=new Set(ranked);
- for(const c of cards)c.mesh.visible=!!c.p.colossus||visible.has(c);
- // Keep the user's physical head offset on top of the fixed scenic position.
+ rig.rotation.y=facing.y;updateScenic();scrollAnchored=false;refreshScroll();updateBudget();
+}
+function updateXRMode(now,dt){
+ if(xrMode==='play'){
+  // Translate along the original route; do not inject its changing roll/yaw into the headset.
+  t=Math.min(END,t+dt);updateScenic();
+  if(t>=END)changeMode('view');
+ }
+ if(motion){
+  const a=Math.min(1,Math.max(0,(now-motion.since)/560));
+  oldStance.copy(rig.position);
+  rig.position.copy(motion.from).lerp(motion.to,ss(a));
+  if(scrollAnchored||seal.mesh.visible){travel.copy(rig.position).sub(oldStance);if(scrollAnchored)scroll.position.add(travel);if(seal.mesh.visible){seal.mesh.position.add(travel);seal.mesh.updateMatrixWorld(true);}}
+  if(a===1)motion=null;
+ }
+ if(scrollAnchored)scroll.updateMatrixWorld(true);
+ updateBudget();
 }
 function finishXR(){
  if(meter){reportXR={...meter.report(),refreshRate,lowCost};meter=null;}
  U.xrEconomy.value=false;
- session=null; pending=false; delete document.body.dataset.viewpoint; scroll.visible=false; pointer.visible=false; tint.visible=false; switching=null; exitPending=false; dwellStarted=null; hover=null; dwellBucket=0; lastSelect=-Infinity; handStates.clear(); world.scale.setScalar(1); U.worldScale.value=1;
+ session=null; pending=false;hideMenu();palm.reset();seal.mesh.visible=false;palmTimer.mesh.visible=false;dwellLatch=null;noHandsSince=null;delete document.body.dataset.xrControls;delete document.body.dataset.xrMode; delete document.body.dataset.viewpoint;pendingNative.clear();motion=null;liveHand=false; scroll.visible=false; pointer.visible=false; tint.visible=false; switching=null; exitPending=false; dwellStarted=null; hover=null; dwellBucket=0; lastSelect=-Infinity; handStates.clear(); world.scale.setScalar(1); U.worldScale.value=1;
  for(const c of cards)c.mesh.visible=true;
  if(beforeXR){
   ({t,playing,free,yaw,pitch}=beforeXR);
@@ -392,24 +551,41 @@ $('vr').onclick=async()=>{
   // Request session synchronously from the click to preserve transient activation.
   const requested=navigator.xr.requestSession('immersive-vr',{optionalFeatures:['hand-tracking']});
   const s=await requested; session=s; s.addEventListener('end',finishXR,{once:true});
+  const visible=()=>session===s&&!document.hidden&&s.visibilityState!=='hidden'&&s.visibilityState!=='visible-blurred';
+  s.addEventListener('selectstart',event=>{
+   const ref=renderer.xr.getReferenceSpace(),input=event.inputSource;
+   if(!visible()||!ref||(!scrollAnchored&&!seal.mesh.visible))return;
+   const ray=readTarget(event.frame,input,ref);
+   const id=ray?aimRay(ray.transform.position,ray.transform.orientation)?.id:null;
+   pendingNative.set(input,{id,time:performance.now()});
+  });
   s.addEventListener('select',event=>{
    const input=event.inputSource, now=performance.now();
    const key=input.handedness==='none'?input:input.handedness;
-   if(input.hand&&input.targetRayMode==='tracked-pointer'&&nativeHandSelectIsDuplicate(handStates.get(key),now))return;
-   if(input.targetRayMode==='transient-pointer'&&Array.from(handStates.values()).some(state=>now-(state.handledAt??-Infinity)<450))return;
+   const start=pendingNative.get(input);pendingNative.delete(input);
+   if(!visible()||(!scrollAnchored&&!seal.mesh.visible))return;
+   const system=input.targetRayMode==='transient-pointer'||input.targetRayMode==='gaze';
+   if(!system&&!input.hand&&input.targetRayMode==='tracked-pointer'&&(liveHand||trackedHands))return;
+   if(input.hand&&nativeHandSelectIsDuplicate(handStates.get(key),now))return;
+   if(system&&Array.from(handStates.values()).some(state=>now-(state.handledAt??-Infinity)<450))return;
    const reference=renderer.xr.getReferenceSpace();
-   if(!reference||!scrollAnchored)return;
-   const pick=event.frame.getPose(input.targetRaySpace,reference);
-   if(!pick)return;
-   if(selectControl(aimRay(pick.transform.position,pick.transform.orientation)?.id,now)&&input.hand){
-    handStates.set(key,{...handStates.get(key),armed:false,closed:true,handledAt:now,trackedAt:now});
-   }
+   if(!reference)return;
+   const ray=readTarget(event.frame,input,reference);
+   const id=ray?aimRay(ray.transform.position,ray.transform.orientation)?.id:null;
+   const recorded=now-(start?.time??-Infinity)<1400 ? start : null;
+   if(recorded?.id&&id&&id!==recorded.id)return;
+   // A system transient ray may retire by select; only use a target actually hit at selectstart.
+   const target=id||(!ray&&system?recorded?.id:null);
+   if(selectControl(target,now)&&input.hand)handStates.set(key,{armed:false,closed:true,handledAt:now,trackedAt:now});
   });
-  s.addEventListener('visibilitychange',()=>{dwellStarted=null;last=null;handStates.clear();meter?.interrupt();});
+  s.addEventListener('visibilitychange',()=>{
+   dwellStarted=null;dwellTarget=null;dwellLatch=null;outsideSince=null;last=null;handStates.clear();pendingNative.clear();motion=null;liveHand=false;palm.reset();palmTimer.mesh.visible=false;aimTimer.mesh.visible=false;meter?.interrupt();
+   if(!visible()&&xrMode==='play')changeMode('view');
+  });
   s.addEventListener('inputsourceschange',()=>{dwellStarted=null;});
   beforeXR={t,playing,free,yaw,pitch,position:camera.position.clone(),orientation:camera.quaternion.clone(),fov:camera.fov};
-  playing=false;free=false;keys.clear();stage=0;applyStage();
-  world.scale.setScalar(compression);U.worldScale.value=compression; U.xrEconomy.value=lowCost; scroll.visible=true;
+  playing=false;free=false;keys.clear();stage=0;lastBudget.set(Infinity,Infinity,Infinity);changeMode('view');applyStage();
+  world.scale.setScalar(compression);U.worldScale.value=compression;U.xrEconomy.value=lowCost;hideMenu();
   await renderer.xr.setSession(s); if(session!==s)return;
   last=null;pending=false;statusKey='active';ui();
   refreshRate=Number.isFinite(s.frameRate)?s.frameRate:null;
@@ -423,7 +599,7 @@ $('vr').onclick=async()=>{
   pending=false;statusKey='denied';ui();
  }
 };
-addEventListener('visibilitychange',()=>{last=null;keys.clear();meter?.interrupt();});
+document.addEventListener('visibilitychange',()=>{last=null;keys.clear();meter?.interrupt();if(document.hidden&&session){palm.reset();pendingNative.clear();palmTimer.mesh.visible=false;aimTimer.mesh.visible=false;dwellStarted=null;dwellTarget=null;dwellLatch=null;outsideSince=null;motion=null;if(xrMode==='play')changeMode('view');}});
 renderer.setAnimationLoop((now,xrFrame)=>{
  if(!ready&&!session)return;
  const dt=last===null?0:Math.min(.08,Math.max(0,(now-last)/1000));last=now;
@@ -431,11 +607,11 @@ renderer.setAnimationLoop((now,xrFrame)=>{
  dirty=false;
  if(session&&xrFrame){
   const pose=xrFrame.getViewerPose(renderer.xr.getReferenceSpace());
-  if(!pose){meter?.interrupt();dwellStarted=null;handStates.clear();return;}
+  if(!pose){meter?.interrupt();dwellStarted=null;dwellTarget=null;dwellLatch=null;outsideSince=null;handStates.clear();pendingNative.clear();motion=null;last=null;palm.reset();palmTimer.mesh.visible=false;aimTimer.mesh.visible=false;if(xrMode==='play')changeMode('view');return;}
   const inTransition=!!switching;
-  pollControls(now,xrFrame,pose.transform);
-  if(document.hidden||session?.visibilityState==='hidden'||session?.visibilityState==='visible-blurred'||inTransition||switching)meter?.interrupt();
-  else meter?.record(now);
+  if(document.hidden||session?.visibilityState==='hidden'||session?.visibilityState==='visible-blurred'){meter?.interrupt();last=null;return;}
+  updateXRMode(now,dt);pollControls(now,xrFrame,pose.transform);
+  if(inTransition||switching)meter?.interrupt();else meter?.record(now);
   const p=pose.transform.position;
   rawHead.set(p.x,p.y,p.z).applyEuler(rig.rotation).add(rig.position);
   midpoint.copy(rawHead).divideScalar(compression);
@@ -452,10 +628,11 @@ renderer.setAnimationLoop((now,xrFrame)=>{
   }
   midpoint.copy(camera.position);
  }
+ if(session&&!xrFrame)return;
  if(!session){$('seek').value=t;$('time').textContent=t.toFixed(1)+' s';}
  if(t!==appliedWorld){setWorld(t);appliedWorld=t;}U.camPos.value.copy(midpoint);skyBox.position.copy(midpoint);
- // Stereo card facing is computed from one head-centre pose, never per eye.
- for(const c of cards)if(c.mesh.visible)c.mesh.rotation.y=Math.atan2(midpoint.x-c.mesh.position.x,midpoint.z-c.mesh.position.z);
+ // Fixed precomputed mountain transforms; never follow camera or headset heading.
+
  moon.rotation.y=halo.rotation.y=Math.atan2(midpoint.x-moon.position.x,midpoint.z-moon.position.z);
  sea.position.x=midpoint.x;sea.position.z=midpoint.z;
  renderer.render(scene,session&&xrFrame?xrCamera:camera);

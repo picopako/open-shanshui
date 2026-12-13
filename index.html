@@ -15,11 +15,11 @@
   <button id="lang">中文</button>
   <label><span id="timeline-label">Timeline</span><input id="seek" type="range" min="0" max="25.9" step=".0417" value="6" disabled></label>
   <output id="time">6.0 s</output>
-  <p id="help">Film mode follows the original route. PICO mode uses stationary viewpoints. <a href="https://github.com/flowith-ai/OpenShanshui">Original by Flowith</a></p>
+  <p id="help">Film mode follows the original route. In PICO, play the film, fly or choose a still view. <a href="https://github.com/flowith-ai/OpenShanshui">Original by Flowith</a></p>
 </nav>
 <noscript>JavaScript is required / 需要启用 JavaScript。</noscript>
 <script type="module">
-  import('./app.mjs').catch(error => {
+  import('./app.mjs?v=20261213b').catch(error => {
     document.querySelector('#status').textContent = 'Could not open the landscape. Reload to retry. / 无法打开山水，刷新重试。';
     console.error(error);
   });
